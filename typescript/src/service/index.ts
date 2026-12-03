@@ -1,9 +1,6 @@
 /** 无网络 SSP 服务入口、Session 和窄 Dispatcher 抽象。 */
 import {
 	ActionErrorCode,
-	Amount,
-	BillingPage,
-	BillingRequest,
 	cloneBytes,
   ErrorCode,
 	Kind,
@@ -11,14 +8,11 @@ import {
   PublicKey,
   RequestId,
 	SSPError,
-	validateBillingPage,
-  validateAmount,
   validatePublicKey,
 } from "../protocol/index.js";
 import {
 	decodeRequest,
 	encodeActionResultDocument,
-	encodeBillingResponseDocument,
   encodeSubscriptionsResponseDocument,
   encodeWire,
   parseRequestEnvelope,
@@ -26,15 +20,14 @@ import {
 import {
   Backend,
   normalizeSubscriptions,
-  SubscriptionQueryResult,
 } from "../subscription/index.js";
 
 /** 交给外部 Dispatcher 的精简 Publish 事件。 */
 export interface PublishEvent {
   /** 发布请求编号；订阅者不应把它当作广播消息 ID。 */
   readonly requestId: RequestId;
-  /** 外层已认证连接提供的付款人身份，不来自 SSP payload。 */
-  readonly payerId: Uint8Array;
+  /** 外层已认证连接提供的发布者身份，不来自 SSP payload。 */
+  readonly publisherId: Uint8Array;
   /** Publish 的普通 channel。 */
   readonly channel: string;
   /** Publish 的 JSON exact bytes 防御性副本。 */
@@ -43,8 +36,8 @@ export interface PublishEvent {
 
 /** 无网络 Dispatcher 接口。 */
 export interface Dispatcher {
-  /** 接收已认证付款人和精简 Publish 事件，返回实际扣费金额。 */
-  dispatch(event: PublishEvent): Amount | Promise<Amount>;
+  /** 接收已认证发布者和精简 Publish 事件。 */
+  dispatch(event: PublishEvent): void | Promise<void>;
 }
 
 /** Session 的返回值；suppressed 始终表示本次是否因重复编号而静默丢弃。 */
@@ -99,10 +92,7 @@ export class Session {
     try {
 		request = decodeRequest(envelope);
 	} catch {
-		if (envelope.message.kind === Kind.BillingRequest) {
-			return { response: billingResult(envelope.requestId, false, "", "", [], "", ActionErrorCode.INVALID_REQUEST), suppressed: false };
-		}
-		return { response: actionResult(envelope.requestId, false, "0", ActionErrorCode.INVALID_REQUEST), suppressed: false };
+		return { response: actionResult(envelope.requestId, false, ActionErrorCode.INVALID_REQUEST), suppressed: false };
     }
 
     switch (request.kind) {
@@ -114,8 +104,6 @@ export class Session {
         return this.handleSubscriptions(request.subscriptionsRequest!, envelope.requestId);
       case Kind.Publish:
         return this.handlePublish(request.publish!, envelope.requestId);
-      case Kind.BillingRequest:
-        return this.handleBilling(request.billingRequest!, envelope.requestId);
       default:
         throw new SSPError(ErrorCode.UNSUPPORTED_KIND, "不是客户端请求 Kind");
     }
@@ -127,10 +115,8 @@ export class Session {
         new SSPError(ErrorCode.BACKEND_FAILURE, "Backend 未配置"), ErrorCode.BACKEND_FAILURE);
     }
     try {
-      const returned = await this.backend.subscribe(this.remotePublicKey, request.requestId, request.channel);
-      const amount = returned;
-      validateAmount(amount);
-      return { response: actionResult(requestId, true, amount, ""), suppressed: false };
+      await this.backend.subscribe(this.remotePublicKey, request.requestId, request.channel);
+      return { response: actionResult(requestId, true, ""), suppressed: false };
     } catch (error) {
       return this.failureWithCause(requestId, isRejected(error) ? ActionErrorCode.REJECTED : ActionErrorCode.INTERNAL_ERROR,
         error, ErrorCode.BACKEND_FAILURE);
@@ -143,10 +129,8 @@ export class Session {
         new SSPError(ErrorCode.BACKEND_FAILURE, "Backend 未配置"), ErrorCode.BACKEND_FAILURE);
     }
     try {
-      const returned = await this.backend.unsubscribe(this.remotePublicKey, request.requestId, request.channel);
-      const amount = returned;
-      validateAmount(amount);
-      return { response: actionResult(requestId, true, amount, ""), suppressed: false };
+      await this.backend.unsubscribe(this.remotePublicKey, request.requestId, request.channel);
+      return { response: actionResult(requestId, true, ""), suppressed: false };
     } catch (error) {
       return this.failureWithCause(requestId, isRejected(error) ? ActionErrorCode.REJECTED : ActionErrorCode.INTERNAL_ERROR,
         error, ErrorCode.BACKEND_FAILURE);
@@ -159,13 +143,10 @@ export class Session {
         new SSPError(ErrorCode.BACKEND_FAILURE, "Backend 未配置"), ErrorCode.BACKEND_FAILURE);
     }
     try {
-      const returned = await this.backend.subscriptions(this.remotePublicKey, request.requestId);
-      const { channels, chargedAmount } = queryResult(returned);
+      const channels = await this.backend.subscriptions(this.remotePublicKey, request.requestId);
       const normalized = normalizeSubscriptions(channels);
-      validateAmount(chargedAmount);
       const document = encodeSubscriptionsResponseDocument({
         requestId,
-        chargedAmount,
         channels: normalized,
       });
       return { response: encodeWire(Kind.SubscriptionsResponse, document), suppressed: false };
@@ -182,36 +163,16 @@ export class Session {
     }
     const event: PublishEvent = {
       requestId: cloneBytes(request.requestId),
-      payerId: cloneBytes(this.remotePublicKey),
+      publisherId: cloneBytes(this.remotePublicKey),
       channel: request.channel,
       contentJson: cloneBytes(request.contentJson),
     };
     try {
-      const returned = await this.dispatcher.dispatch(event);
-      const amount = returned;
-      validateAmount(amount);
-      return { response: actionResult(requestId, true, amount, ""), suppressed: false };
+      await this.dispatcher.dispatch(event);
+      return { response: actionResult(requestId, true, ""), suppressed: false };
     } catch (error) {
       return this.failureWithCause(requestId, isRejected(error) ? ActionErrorCode.REJECTED : ActionErrorCode.INTERNAL_ERROR,
         error, ErrorCode.DISPATCH_FAILURE);
-    }
-  }
-
-  private async handleBilling(request: BillingRequest, requestId: RequestId): Promise<SessionResult> {
-    if (!this.backend || typeof this.backend.listChargeRecords !== "function") {
-      return this.billingFailureWithCause(requestId, ActionErrorCode.INTERNAL_ERROR,
-        new SSPError(ErrorCode.BACKEND_FAILURE, "Backend 未配置账单查询能力"));
-    }
-    try {
-      const page = await this.backend.listChargeRecords(this.remotePublicKey, request);
-      validateBillingPage(page);
-      if (page.records.length > request.limit) {
-        throw new SSPError(ErrorCode.BACKEND_FAILURE, "Backend 返回的账单记录超过请求 limit");
-      }
-      const response = billingResult(requestId, true, page.currency, page.network, page.records, page.nextCursor, "");
-      return { response, suppressed: false };
-    } catch (error) {
-      return this.billingFailureWithCause(requestId, isRejected(error) ? ActionErrorCode.REJECTED : ActionErrorCode.INTERNAL_ERROR, error);
     }
   }
 
@@ -221,23 +182,11 @@ export class Session {
     cause: unknown,
     diagnosticCode: typeof ErrorCode.BACKEND_FAILURE | typeof ErrorCode.DISPATCH_FAILURE,
   ): SessionResult {
-    const response = actionResult(requestId, false, "0", errorCode);
+    const response = actionResult(requestId, false, errorCode);
     return {
       response,
       suppressed: false,
       cause: new SSPError(diagnosticCode, "业务 Backend/Dispatcher 处理失败", { cause }),
-    };
-  }
-
-  private billingFailureWithCause(
-    requestId: RequestId,
-    errorCode: typeof ActionErrorCode[keyof typeof ActionErrorCode],
-    cause: unknown,
-  ): SessionResult {
-    return {
-      response: billingResult(requestId, false, "", "", [], "", errorCode),
-      suppressed: false,
-      cause: new SSPError(ErrorCode.BACKEND_FAILURE, "账单 Backend 处理失败", { cause }),
     };
   }
 
@@ -248,26 +197,25 @@ export class Session {
   }
 }
 
-/** 只记录事件并返回免费金额的线程/事件循环安全 Dispatcher，仅用于测试和示例。 */
+/** 只记录事件的线程/事件循环安全 Dispatcher，仅用于测试和示例。 */
 export class RecordingDispatcher implements Dispatcher {
   private readonly recorded: PublishEvent[] = [];
 
   /** 记录事件并复制所有可变字节切片。 */
-  dispatch(event: PublishEvent): Amount {
+  dispatch(event: PublishEvent): void {
     this.recorded.push({
       requestId: cloneBytes(event.requestId),
-      payerId: cloneBytes(event.payerId),
+      publisherId: cloneBytes(event.publisherId),
       channel: event.channel,
       contentJson: cloneBytes(event.contentJson),
     });
-    return "0";
   }
 
   /** 返回已记录事件的深度副本。 */
   events(): readonly PublishEvent[] {
     return this.recorded.map((event) => ({
       requestId: cloneBytes(event.requestId),
-      payerId: cloneBytes(event.payerId),
+      publisherId: cloneBytes(event.publisherId),
       channel: event.channel,
       contentJson: cloneBytes(event.contentJson),
     }));
@@ -279,42 +227,13 @@ export class RecordingDispatcher implements Dispatcher {
   }
 }
 
-function actionResult(requestId: RequestId, success: boolean, chargedAmount: Amount, errorCode: "" | typeof ActionErrorCode[keyof typeof ActionErrorCode]): Uint8Array {
+function actionResult(requestId: RequestId, success: boolean, errorCode: "" | typeof ActionErrorCode[keyof typeof ActionErrorCode]): Uint8Array {
   const document = encodeActionResultDocument({
     requestId: cloneBytes(requestId),
     success,
-    chargedAmount,
     errorCode,
   });
   return encodeWire(Kind.ActionResult, document);
-}
-
-function billingResult(
-  requestId: RequestId,
-  success: boolean,
-  currency: string,
-  network: string,
-  records: BillingPage["records"],
-  nextCursor: string,
-  errorCode: "" | typeof ActionErrorCode[keyof typeof ActionErrorCode],
-): Uint8Array {
-  return encodeWire(Kind.BillingResponse, encodeBillingResponseDocument({
-    requestId: cloneBytes(requestId),
-    success,
-    currency,
-    network,
-    records,
-    nextCursor,
-    errorCode,
-  }));
-}
-
-function queryResult(value: SubscriptionQueryResult): { channels: readonly string[]; chargedAmount: Amount } {
-  if (value && typeof value === "object" && !Array.isArray(value) && "channels" in value && "chargedAmount" in value) {
-    const result = value as SubscriptionQueryResult;
-    return { channels: result.channels, chargedAmount: result.chargedAmount };
-  }
-  throw new SSPError(ErrorCode.BACKEND_FAILURE, "Backend 未返回 channels 和 charged_amount");
 }
 
 function isRejected(error: unknown): boolean {

@@ -113,13 +113,13 @@ func TestMemoryBackendConcurrentUpdatesAreAtomic(t *testing.T) {
 		channel := "channel-" + string(rune('a'+index%26)) + string(rune('0'+index/26))
 		go func() {
 			defer waitGroup.Done()
-			if _, err := backend.Subscribe(context.Background(), key, testRequestID(), channel); err != nil {
+			if err := backend.Subscribe(context.Background(), key, testRequestID(), channel); err != nil {
 				t.Errorf("Subscribe failed: %v", err)
 			}
 		}()
 	}
 	waitGroup.Wait()
-	channels, _, err := backend.Subscriptions(context.Background(), key, testRequestID())
+	channels, err := backend.Subscriptions(context.Background(), key, testRequestID())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,11 +129,11 @@ func TestMemoryBackendConcurrentUpdatesAreAtomic(t *testing.T) {
 
 	for index := 0; index < operations; index++ {
 		channel := "channel-" + string(rune('a'+index%26)) + string(rune('0'+index/26))
-		if _, err := backend.Subscribe(context.Background(), key, testRequestID(), channel); err != nil {
+		if err := backend.Subscribe(context.Background(), key, testRequestID(), channel); err != nil {
 			t.Fatal(err)
 		}
 	}
-	channelsAfterRetry, _, err := backend.Subscriptions(context.Background(), key, testRequestID())
+	channelsAfterRetry, err := backend.Subscriptions(context.Background(), key, testRequestID())
 	if err != nil {
 		t.Fatal(err)
 	}

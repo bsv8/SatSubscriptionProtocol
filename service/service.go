@@ -12,19 +12,13 @@ import (
 	"github.com/bsv8/SatSubscriptionProtocol/wire"
 )
 
-// Session 使用 subscription.Backend 按已认证 remote_public_key 持久化订阅并执行实际
-// 扣费。每次方法调用都必须由外部实现保证检查、扣费和状态读取/写入的原子事务边界。
-// Session 只在当前 Stream 内抑制 request_id；跨 Stream 的收费幂等由具体
-// Dispatcher/Backend 持久化实现，键为 (已认证 payer_id, request_id, deterministic
-// SSP Wire 的 SHA-256 request_digest)，并在完全相同重试时返回已保存的原始结果。
-
 // PublishEvent 是交给外部 Dispatcher 的精简 Publish 事件。
 type PublishEvent struct {
-	// RequestID 是发布请求编号，也是具体计费实现跨 Stream 幂等的第二部分；
+	// RequestID 是发布请求编号；
 	// 订阅者不应把它当作广播消息 ID。
 	RequestID protocol.RequestID
-	// PayerID 是外层已认证连接提供的付款人身份，不来自 SSP payload。
-	PayerID protocol.PublicKey
+	// PublisherID 是外层已认证连接提供的发布者身份，不来自 SSP payload。
+	PublisherID protocol.PublicKey
 	// Channel 是 Publish 的普通 channel。
 	Channel string
 	// ContentJSON 是 Publish 的 JSON exact bytes 防御性副本。
@@ -32,12 +26,9 @@ type PublishEvent struct {
 }
 
 // Dispatcher 是窄广播回调接口，不包含任何网络或连接类型。
-// 成功返回值必须是服务端已经实际扣除的金额。
 type Dispatcher interface {
-	// Dispatch 接收一个已认证付款人和精简 Publish 事件，并返回实际扣费金额。
-	// 生产实现必须按 (event.PayerID, event.RequestID, deterministic Wire 摘要)
-	// 持久化 Publish 收费幂等，不能把 Session 或 Stream 生命周期当作持久化幂等边界。
-	Dispatch(ctx context.Context, event PublishEvent) (chargedAmount protocol.Amount, err error)
+	// Dispatch 接收一个已认证发布者和精简 Publish 事件。
+	Dispatch(ctx context.Context, event PublishEvent) error
 }
 
 // Result 是一次 Session 请求的处理结果。
@@ -132,9 +123,6 @@ func (session *Session) HandleMessage(ctx context.Context, wireCBOR []byte) (Res
 
 	request, err := wire.DecodeRequest(envelope)
 	if err != nil {
-		if envelope.Message.Kind == protocol.BillingRequestKind {
-			return session.billingFailure(envelope.RequestID, protocol.ActionErrorInvalidRequest)
-		}
 		return session.actionFailure(envelope.RequestID, protocol.ActionErrorInvalidRequest)
 	}
 
@@ -147,8 +135,6 @@ func (session *Session) HandleMessage(ctx context.Context, wireCBOR []byte) (Res
 		return session.handleSubscriptions(ctx, request.SubscriptionsRequest)
 	case protocol.PublishKind:
 		return session.handlePublish(ctx, request.Publish)
-	case protocol.BillingRequestKind:
-		return session.handleBilling(ctx, request.BillingRequest)
 	default:
 		return Result{}, fmt.Errorf("%w: unsupported client request kind", protocol.ErrUnsupportedKind)
 	}
@@ -159,15 +145,11 @@ func (session *Session) handleSubscribe(ctx context.Context, request protocol.Su
 		return session.actionFailureWithCause(request.RequestID, protocol.ActionErrorInternalError,
 			wrapBackendFailure("Subscribe", errors.New("subscription backend is required")))
 	}
-	amount, err := session.backend.Subscribe(ctx, session.remotePublicKey, request.RequestID, request.Channel)
+	err := session.backend.Subscribe(ctx, session.remotePublicKey, request.RequestID, request.Channel)
 	if err != nil {
 		return session.actionFailureWithCause(request.RequestID, actionErrorCode(err), wrapBackendFailure("Subscribe", err))
 	}
-	if amountErr := protocol.ValidateAmount(amount.String()); amountErr != nil {
-		return session.actionFailureWithCause(request.RequestID, protocol.ActionErrorInternalError,
-			wrapBackendFailure("Subscribe returned invalid charged_amount", amountErr))
-	}
-	return session.actionSuccess(request.RequestID, amount)
+	return session.actionSuccess(request.RequestID)
 }
 
 func (session *Session) handleUnsubscribe(ctx context.Context, request protocol.Unsubscribe) (Result, error) {
@@ -175,15 +157,11 @@ func (session *Session) handleUnsubscribe(ctx context.Context, request protocol.
 		return session.actionFailureWithCause(request.RequestID, protocol.ActionErrorInternalError,
 			wrapBackendFailure("Unsubscribe", errors.New("subscription backend is required")))
 	}
-	amount, err := session.backend.Unsubscribe(ctx, session.remotePublicKey, request.RequestID, request.Channel)
+	err := session.backend.Unsubscribe(ctx, session.remotePublicKey, request.RequestID, request.Channel)
 	if err != nil {
 		return session.actionFailureWithCause(request.RequestID, actionErrorCode(err), wrapBackendFailure("Unsubscribe", err))
 	}
-	if amountErr := protocol.ValidateAmount(amount.String()); amountErr != nil {
-		return session.actionFailureWithCause(request.RequestID, protocol.ActionErrorInternalError,
-			wrapBackendFailure("Unsubscribe returned invalid charged_amount", amountErr))
-	}
-	return session.actionSuccess(request.RequestID, amount)
+	return session.actionSuccess(request.RequestID)
 }
 
 func (session *Session) handleSubscriptions(ctx context.Context, request protocol.SubscriptionsRequest) (Result, error) {
@@ -191,7 +169,7 @@ func (session *Session) handleSubscriptions(ctx context.Context, request protoco
 		return session.actionFailureWithCause(request.RequestID, protocol.ActionErrorInternalError,
 			wrapBackendFailure("Subscriptions", errors.New("subscription backend is required")))
 	}
-	channels, amount, err := session.backend.Subscriptions(ctx, session.remotePublicKey, request.RequestID)
+	channels, err := session.backend.Subscriptions(ctx, session.remotePublicKey, request.RequestID)
 	if err != nil {
 		return session.actionFailureWithCause(request.RequestID, actionErrorCode(err), wrapBackendFailure("Subscriptions", err))
 	}
@@ -201,14 +179,9 @@ func (session *Session) handleSubscriptions(ctx context.Context, request protoco
 		return session.actionFailureWithCause(request.RequestID, protocol.ActionErrorInternalError,
 			wrapBackendFailure("Subscriptions returned invalid channels", normalizeErr))
 	}
-	if amountErr := protocol.ValidateAmount(amount.String()); amountErr != nil {
-		return session.actionFailureWithCause(request.RequestID, protocol.ActionErrorInternalError,
-			wrapBackendFailure("Subscriptions returned invalid charged_amount", amountErr))
-	}
 	response := protocol.SubscriptionsResponse{
-		RequestID:     request.RequestID,
-		ChargedAmount: amount,
-		Channels:      normalized,
+		RequestID: request.RequestID,
+		Channels:  normalized,
 	}
 	document, encodeErr := wire.EncodeSubscriptionsResponseDocument(response)
 	if encodeErr != nil {
@@ -230,56 +203,22 @@ func (session *Session) handlePublish(ctx context.Context, publish protocol.Publ
 	}
 	event := PublishEvent{
 		RequestID:   publish.RequestID,
-		PayerID:     session.remotePublicKey,
+		PublisherID: session.remotePublicKey,
 		Channel:     publish.Channel,
 		ContentJSON: protocol.CloneBytes(publish.ContentJSON),
 	}
-	amount, err := session.dispatcher.Dispatch(ctx, event)
+	err := session.dispatcher.Dispatch(ctx, event)
 	if err != nil {
 		return session.actionFailureWithCause(publish.RequestID, actionErrorCode(err), wrapDispatchFailure("Publish", err))
 	}
-	if amountErr := protocol.ValidateAmount(amount.String()); amountErr != nil {
-		return session.actionFailureWithCause(publish.RequestID, protocol.ActionErrorInternalError,
-			wrapDispatchFailure("Publish returned invalid charged_amount", amountErr))
-	}
-	return session.actionSuccess(publish.RequestID, amount)
+	return session.actionSuccess(publish.RequestID)
 }
 
-func (session *Session) handleBilling(ctx context.Context, request protocol.BillingRequest) (Result, error) {
-	if session.backend == nil {
-		return session.billingFailureWithCause(request.RequestID, protocol.ActionErrorInternalError,
-			wrapBackendFailure("ListChargeRecords", errors.New("billing backend is required")))
-	}
-	page, err := session.backend.ListChargeRecords(ctx, session.remotePublicKey, request)
-	if err != nil {
-		return session.billingFailureWithCause(request.RequestID, actionErrorCode(err), wrapBackendFailure("ListChargeRecords", err))
-	}
-	if validationErr := protocol.ValidateBillingPage(page); validationErr != nil {
-		return session.billingFailureWithCause(request.RequestID, protocol.ActionErrorInternalError,
-			wrapBackendFailure("ListChargeRecords returned invalid page", validationErr))
-	}
-	if uint64(len(page.Records)) > request.Limit {
-		return session.billingFailureWithCause(request.RequestID, protocol.ActionErrorInternalError,
-			wrapBackendFailure("ListChargeRecords returned too many records", errors.New("records exceed requested limit")))
-	}
-	response := protocol.BillingResponse{
-		RequestID:  request.RequestID,
-		Success:    true,
-		Currency:   page.Currency,
-		Network:    page.Network,
-		Records:    append([]protocol.ChargeRecord(nil), page.Records...),
-		NextCursor: page.NextCursor,
-		ErrorCode:  "",
-	}
-	return session.encodeBillingResponse(response)
-}
-
-func (session *Session) actionSuccess(requestID protocol.RequestID, amount protocol.Amount) (Result, error) {
+func (session *Session) actionSuccess(requestID protocol.RequestID) (Result, error) {
 	return session.encodeActionResult(protocol.ActionResult{
-		RequestID:     requestID,
-		Success:       true,
-		ChargedAmount: amount,
-		ErrorCode:     "",
+		RequestID: requestID,
+		Success:   true,
+		ErrorCode: "",
 	})
 }
 
@@ -289,10 +228,9 @@ func (session *Session) actionFailure(requestID protocol.RequestID, errorCode st
 
 func (session *Session) actionFailureWithCause(requestID protocol.RequestID, errorCode string, cause error) (Result, error) {
 	result, err := session.encodeActionResult(protocol.ActionResult{
-		RequestID:     requestID,
-		Success:       false,
-		ChargedAmount: protocol.ZeroAmount,
-		ErrorCode:     errorCode,
+		RequestID: requestID,
+		Success:   false,
+		ErrorCode: errorCode,
 	})
 	if err != nil {
 		return Result{}, err
@@ -301,19 +239,6 @@ func (session *Session) actionFailureWithCause(requestID protocol.RequestID, err
 	// ActionResult 已经可以安全写回；本地 cause 只放在 Result 中，不能让
 	// 连接层因非空 error 跳过响应或关闭整个 Stream。
 	return result, nil
-}
-
-func (session *Session) billingFailure(requestID protocol.RequestID, errorCode string) (Result, error) {
-	return session.billingFailureWithCause(requestID, errorCode, nil)
-}
-
-func (session *Session) billingFailureWithCause(requestID protocol.RequestID, errorCode string, cause error) (Result, error) {
-	return session.encodeBillingResponseWithCause(protocol.BillingResponse{
-		RequestID: requestID,
-		Success:   false,
-		Records:   []protocol.ChargeRecord{},
-		ErrorCode: errorCode,
-	}, cause)
 }
 
 func (session *Session) encodeActionResult(action protocol.ActionResult) (Result, error) {
@@ -326,22 +251,6 @@ func (session *Session) encodeActionResult(action protocol.ActionResult) (Result
 		return Result{}, err
 	}
 	return Result{Response: protocol.CloneBytes(encoded), HasResponse: true}, nil
-}
-
-func (session *Session) encodeBillingResponse(response protocol.BillingResponse) (Result, error) {
-	return session.encodeBillingResponseWithCause(response, nil)
-}
-
-func (session *Session) encodeBillingResponseWithCause(response protocol.BillingResponse, cause error) (Result, error) {
-	document, err := wire.EncodeBillingResponseDocument(response)
-	if err != nil {
-		return Result{}, err
-	}
-	encoded, err := wire.EncodeWire(protocol.BillingResponseKind, document)
-	if err != nil {
-		return Result{}, err
-	}
-	return Result{Response: protocol.CloneBytes(encoded), HasResponse: true, Cause: cause}, nil
 }
 
 func actionErrorCode(err error) string {
@@ -378,13 +287,13 @@ func NewRecordingDispatcher() *RecordingDispatcher {
 	return &RecordingDispatcher{}
 }
 
-// Dispatch 记录事件并复制所有可变字节切片；示例实现不收费。
-func (dispatcher *RecordingDispatcher) Dispatch(_ context.Context, event PublishEvent) (protocol.Amount, error) {
+// Dispatch 记录事件并复制所有可变字节切片。
+func (dispatcher *RecordingDispatcher) Dispatch(_ context.Context, event PublishEvent) error {
 	dispatcher.mu.Lock()
 	defer dispatcher.mu.Unlock()
 	event.ContentJSON = protocol.CloneBytes(event.ContentJSON)
 	dispatcher.events = append(dispatcher.events, event)
-	return protocol.ZeroAmount, nil
+	return nil
 }
 
 // Events 返回已记录事件的深度副本。

@@ -14,7 +14,7 @@
 - SSP 从连接/Session 上下文取得该身份；
 - SSP Wire 不携带 sender、publisher 或 payer 公钥；
 - SSP 不增加业务签名；
-- Backend/Dispatcher 的扣费身份只能来自连接上下文，不能来自 Wire。
+- Backend/Dispatcher 的调用者身份只能来自连接上下文，不能来自 Wire。
 
 这就是 SSP 层的唯一真值：不在连接公钥之外再声明一次 SSP 发送者。
 
@@ -34,7 +34,7 @@ CP 报文作为 exact `content_json` 放入 SSP Publish。CP 不依赖 SSP，离
 ## 3. A 可以提交 B 的报文
 
 ```text
-libp2p/SSP identity A → 调用、ActionResult、扣费
+libp2p/SSP identity A → 调用、ActionResult
 CP publisher B        → 内容作者、验签、内容去重
 ```
 
@@ -44,7 +44,7 @@ Supplier：
 2. SSP 解析 request_id、channel 和 exact content_json；
 3. CP 使用报文内的 B 验签；
 4. 不比较 A 与 B；
-5. 按 A 的账户扣费；
+5. 按 A 的认证身份处理发布；
 6. 交付 B 的 exact CP content_json。
 
 对于 Inbox，Supplier 没有接收者私钥，因此只能检查可见信封；最终 B 的内层签名由
@@ -65,7 +65,7 @@ Supplier 策略，不属于 CP 协议。
   → SSP 解析 request_id/channel/exact content_json
   → CP 做 Supplier 能完成的 channel 检查
   → Supplier 策略
-  → 按 A、request_id 和 deterministic Wire 摘要检查幂等并扣费
+  → 在当前 SSP 长流内检查重复 request_id
   → 交付 exact content_json
   → 向 A 返回 ActionResult
 ```
@@ -90,7 +90,7 @@ CP；生产程序在现有具体 Dispatcher 中组合两个库。
 
 ## 7. 版本
 
-- 项目包/SDK 版本：`0.3.0`；
+- 项目包/SDK 版本：`0.4.0`；
 - SSP WireVersion：仍为 `1`；
 - SSP Kind 数值：不变；
 - CP protocol 和 envelope 版本：不变；
@@ -101,7 +101,7 @@ CP；生产程序在现有具体 Dispatcher 中组合两个库。
 - Wire 中不存在身份公钥和业务签名；
 - 付款人只来自已认证 libp2p 连接；
 - A 提交 B 的合法 CP 报文能够通过；
-- 账本向 A 而不是 B 扣费；
+- 发布者身份取自认证连接 A；
 - SSP request_id 与 CP message_id 保持独立；
 - 第二跳 channel 与输入相同，CP content_json 与输入逐字节相同；
 - 收费操作保存 deterministic SSP Wire 的 32 字节 SHA-256 `request_digest`；同一付款人和

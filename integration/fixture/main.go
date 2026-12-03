@@ -21,32 +21,14 @@ type wireFixture struct {
 }
 
 type wireCase struct {
-	Name           string             `json:"name"`
-	Kind           uint64             `json:"kind"`
-	RequestIDHex   string             `json:"request_id_hex"`
-	Channel        string             `json:"channel"`
-	ContentJSONHex string             `json:"content_json_hex"`
-	ChargedAmount  string             `json:"charged_amount"`
-	Channels       []string           `json:"channels"`
-	Success        bool               `json:"success"`
-	ErrorCode      string             `json:"error_code"`
-	FromMS         uint64             `json:"from_ms"`
-	ToMS           uint64             `json:"to_ms"`
-	Limit          uint64             `json:"limit"`
-	Cursor         string             `json:"cursor"`
-	Currency       string             `json:"currency"`
-	Network        string             `json:"network"`
-	Records        []chargeRecordCase `json:"records"`
-	NextCursor     string             `json:"next_cursor"`
-}
-
-type chargeRecordCase struct {
-	ChargeID           string `json:"charge_id"`
-	OccurredAtMS       uint64 `json:"occurred_at_ms"`
-	Action             string `json:"action"`
-	Channel            string `json:"channel"`
-	SourceRequestIDHex string `json:"source_request_id_hex"`
-	ChargedAmount      string `json:"charged_amount"`
+	Name           string   `json:"name"`
+	Kind           uint64   `json:"kind"`
+	RequestIDHex   string   `json:"request_id_hex"`
+	Channel        string   `json:"channel"`
+	ContentJSONHex string   `json:"content_json_hex"`
+	Channels       []string `json:"channels"`
+	Success        bool     `json:"success"`
+	ErrorCode      string   `json:"error_code"`
 }
 
 type exchangeCase struct {
@@ -142,50 +124,24 @@ type eventSnapshot struct {
 	ContentJSONHex string `json:"content_json_hex"`
 }
 
-type billingFixture struct {
-	PayerIDHex string        `json:"payer_id_hex"`
-	Cases      []billingCase `json:"cases"`
+type responseFixture struct {
+	PayerIDHex string         `json:"payer_id_hex"`
+	Cases      []responseCase `json:"cases"`
 }
 
-type billingCase struct {
-	Name                  string   `json:"name"`
-	Kind                  uint64   `json:"kind"`
-	RequestIDHex          string   `json:"request_id_hex"`
-	Channel               string   `json:"channel"`
-	ContentJSONHex        string   `json:"content_json_hex"`
-	ExpectedResponseKind  uint64   `json:"expected_response_kind"`
-	ExpectedSuccess       bool     `json:"expected_success"`
-	ExpectedChargedAmount string   `json:"expected_charged_amount"`
-	ExpectedErrorCode     string   `json:"expected_error_code"`
-	ExpectedChannels      []string `json:"expected_channels"`
+type responseCase struct {
+	Name                 string   `json:"name"`
+	Kind                 uint64   `json:"kind"`
+	RequestIDHex         string   `json:"request_id_hex"`
+	Channel              string   `json:"channel"`
+	ContentJSONHex       string   `json:"content_json_hex"`
+	ExpectedResponseKind uint64   `json:"expected_response_kind"`
+	ExpectedSuccess      bool     `json:"expected_success"`
+	ExpectedErrorCode    string   `json:"expected_error_code"`
+	ExpectedChannels     []string `json:"expected_channels"`
 }
 
-type billingExchangeCase struct {
-	Name        string `json:"name"`
-	ResponseHex string `json:"response_hex"`
-}
-
-type billingQueryFixture struct {
-	PayerIDHex string             `json:"payer_id_hex"`
-	Cases      []billingQueryCase `json:"cases"`
-}
-
-type billingQueryCase struct {
-	Name               string             `json:"name"`
-	RequestIDHex       string             `json:"request_id_hex"`
-	FromMS             uint64             `json:"from_ms"`
-	ToMS               uint64             `json:"to_ms"`
-	Limit              uint64             `json:"limit"`
-	Cursor             string             `json:"cursor"`
-	ExpectedSuccess    bool               `json:"expected_success"`
-	ExpectedCurrency   string             `json:"expected_currency"`
-	ExpectedNetwork    string             `json:"expected_network"`
-	ExpectedRecords    []chargeRecordCase `json:"expected_records"`
-	ExpectedNextCursor string             `json:"expected_next_cursor"`
-	ExpectedErrorCode  string             `json:"expected_error_code"`
-}
-
-type billingQueryExchangeCase struct {
+type responseExchangeCase struct {
 	Name        string `json:"name"`
 	ResponseHex string `json:"response_hex"`
 }
@@ -220,10 +176,8 @@ func main() {
 		value, err = serviceExchangeResult()
 	case "dispatch":
 		value, err = dispatchExchangeResult()
-	case "billing":
-		value, err = billingExchangeResult()
-	case "billing-query":
-		value, err = billingQueryExchangeResult()
+	case "response":
+		value, err = responseExchangeResult()
 	default:
 		err = fmt.Errorf("unknown mode %q", *mode)
 	}
@@ -285,12 +239,6 @@ func encodeFixtures() ([]exchangeCase, error) {
 				return nil, requestErr
 			}
 			wireBytes, err = client.NewSubscriptionsRequest(requestID)
-		case protocol.BillingRequestKind:
-			requestID, requestErr := protocol.NewRequestIDFromBytes(mustHex(item.RequestIDHex))
-			if requestErr != nil {
-				return nil, requestErr
-			}
-			wireBytes, err = client.NewBillingRequest(requestID, item.FromMS, item.ToMS, item.Limit, item.Cursor)
 		case protocol.SubscriptionsResponseKind:
 			var document []byte
 			requestID, requestErr := protocol.NewRequestIDFromBytes(mustHex(item.RequestIDHex))
@@ -298,7 +246,7 @@ func encodeFixtures() ([]exchangeCase, error) {
 				return nil, requestErr
 			}
 			document, err = wire.EncodeSubscriptionsResponseDocument(protocol.SubscriptionsResponse{
-				RequestID: requestID, ChargedAmount: protocol.Amount(item.ChargedAmount), Channels: item.Channels,
+				RequestID: requestID, Channels: item.Channels,
 			})
 			if err == nil {
 				wireBytes, err = wire.EncodeWire(protocol.SubscriptionsResponseKind, document)
@@ -309,40 +257,12 @@ func encodeFixtures() ([]exchangeCase, error) {
 				return nil, requestErr
 			}
 			document, documentErr := wire.EncodeActionResultDocument(protocol.ActionResult{
-				RequestID: requestID, Success: item.Success, ChargedAmount: protocol.Amount(item.ChargedAmount), ErrorCode: item.ErrorCode,
+				RequestID: requestID, Success: item.Success, ErrorCode: item.ErrorCode,
 			})
 			if documentErr != nil {
 				return nil, documentErr
 			}
 			wireBytes, err = wire.EncodeWire(protocol.ActionResultKind, document)
-		case protocol.BillingResponseKind:
-			requestID, requestErr := protocol.NewRequestIDFromBytes(mustHex(item.RequestIDHex))
-			if requestErr != nil {
-				return nil, requestErr
-			}
-			records := make([]protocol.ChargeRecord, 0, len(item.Records))
-			for _, record := range item.Records {
-				sourceRequestID, sourceErr := protocol.NewRequestIDFromBytes(mustHex(record.SourceRequestIDHex))
-				if sourceErr != nil {
-					return nil, sourceErr
-				}
-				records = append(records, protocol.ChargeRecord{
-					ChargeID:        record.ChargeID,
-					OccurredAtMS:    record.OccurredAtMS,
-					Action:          record.Action,
-					Channel:         record.Channel,
-					SourceRequestID: sourceRequestID,
-					ChargedAmount:   protocol.Amount(record.ChargedAmount),
-				})
-			}
-			document, documentErr := wire.EncodeBillingResponseDocument(protocol.BillingResponse{
-				RequestID: requestID, Success: item.Success, Currency: item.Currency, Network: item.Network,
-				Records: records, NextCursor: item.NextCursor, ErrorCode: item.ErrorCode,
-			})
-			if documentErr != nil {
-				return nil, documentErr
-			}
-			wireBytes, err = wire.EncodeWire(protocol.BillingResponseKind, document)
 		default:
 			return nil, fmt.Errorf("fixture %s has unknown kind", item.Name)
 		}
@@ -456,7 +376,7 @@ func serviceExchangeResult() (eventExchange, error) {
 	for _, event := range dispatcher.Events() {
 		result.Events = append(result.Events, eventSnapshot{
 			RequestIDHex:   hex.EncodeToString(event.RequestID.Bytes()),
-			PayerIDHex:     hex.EncodeToString(event.PayerID.Bytes()),
+			PayerIDHex:     hex.EncodeToString(event.PublisherID.Bytes()),
 			Channel:        event.Channel,
 			ContentJSONHex: hex.EncodeToString(event.ContentJSON),
 		})
@@ -464,36 +384,36 @@ func serviceExchangeResult() (eventExchange, error) {
 	return result, nil
 }
 
-func billingExchangeResult() ([]billingExchangeCase, error) {
-	var fixture billingFixture
-	if err := readJSON(fixturePath("billing-v1.json"), &fixture); err != nil {
+func responseExchangeResult() ([]responseExchangeCase, error) {
+	var fixture responseFixture
+	if err := readJSON(fixturePath("responses-v1.json"), &fixture); err != nil {
 		return nil, err
 	}
 	key, err := protocol.NewPublicKey(mustHex(fixture.PayerIDHex))
 	if err != nil {
 		return nil, err
 	}
-	backend := &billingBackend{memory: subscription.NewMemoryBackend()}
-	session := service.NewSession(key, backend, billingDispatcher{})
+	backend := &responseBackend{memory: subscription.NewMemoryBackend()}
+	session := service.NewSession(key, backend, responseDispatcher{})
 	defer session.Close()
 
-	result := make([]billingExchangeCase, 0, len(fixture.Cases))
+	result := make([]responseExchangeCase, 0, len(fixture.Cases))
 	for _, item := range fixture.Cases {
-		requestWire, requestErr := encodeBillingRequest(item)
+		requestWire, requestErr := encodeResponseRequest(item)
 		if requestErr != nil {
-			return nil, fmt.Errorf("billing request %s: %w", item.Name, requestErr)
+			return nil, fmt.Errorf("response request %s: %w", item.Name, requestErr)
 		}
 		handled, handleErr := session.HandleMessage(context.Background(), requestWire)
 		if handleErr != nil {
-			return nil, fmt.Errorf("billing service %s: %w", item.Name, handleErr)
+			return nil, fmt.Errorf("response service %s: %w", item.Name, handleErr)
 		}
 		if !handled.HasResponse {
-			return nil, fmt.Errorf("billing service %s returned no response", item.Name)
+			return nil, fmt.Errorf("response service %s returned no response", item.Name)
 		}
-		if responseErr := validateBillingResponse(item, handled.Response); responseErr != nil {
+		if responseErr := validateResponse(item, handled.Response); responseErr != nil {
 			return nil, responseErr
 		}
-		result = append(result, billingExchangeCase{
+		result = append(result, responseExchangeCase{
 			Name:        item.Name,
 			ResponseHex: hex.EncodeToString(handled.Response),
 		})
@@ -501,66 +421,7 @@ func billingExchangeResult() ([]billingExchangeCase, error) {
 	return result, nil
 }
 
-func billingQueryExchangeResult() ([]billingQueryExchangeCase, error) {
-	var fixture billingQueryFixture
-	if err := readJSON(fixturePath("billing-query-v1.json"), &fixture); err != nil {
-		return nil, err
-	}
-	key, err := protocol.NewPublicKey(mustHex(fixture.PayerIDHex))
-	if err != nil {
-		return nil, err
-	}
-	backend := &billingQueryBackend{}
-	session := service.NewSession(key, backend, service.NewRecordingDispatcher())
-	defer session.Close()
-	result := make([]billingQueryExchangeCase, 0, len(fixture.Cases))
-	for _, item := range fixture.Cases {
-		requestID, requestErr := protocol.NewRequestIDFromBytes(mustHex(item.RequestIDHex))
-		if requestErr != nil {
-			return nil, requestErr
-		}
-		requestWire, requestErr := client.NewBillingRequest(requestID, item.FromMS, item.ToMS, item.Limit, item.Cursor)
-		if requestErr != nil {
-			return nil, fmt.Errorf("billing query request %s: %w", item.Name, requestErr)
-		}
-		handled, handleErr := session.HandleMessage(context.Background(), requestWire)
-		if handleErr != nil || !handled.HasResponse {
-			return nil, fmt.Errorf("billing query service %s returned result=%#v error=%v", item.Name, handled, handleErr)
-		}
-		response, parseErr := client.ParseBillingResponse(handled.Response)
-		if parseErr != nil {
-			return nil, fmt.Errorf("billing query response %s: %w", item.Name, parseErr)
-		}
-		if err := validateBillingQueryCase(item, response); err != nil {
-			return nil, err
-		}
-		result = append(result, billingQueryExchangeCase{Name: item.Name, ResponseHex: hex.EncodeToString(handled.Response)})
-	}
-	return result, nil
-}
-
-func validateBillingQueryCase(item billingQueryCase, response protocol.BillingResponse) error {
-	requestID, err := protocol.NewRequestIDFromBytes(mustHex(item.RequestIDHex))
-	if err != nil {
-		return err
-	}
-	if response.RequestID != requestID || response.Success != item.ExpectedSuccess || response.Currency != item.ExpectedCurrency || response.Network != item.ExpectedNetwork || response.NextCursor != item.ExpectedNextCursor || response.ErrorCode != item.ExpectedErrorCode || len(response.Records) != len(item.ExpectedRecords) {
-		return fmt.Errorf("billing query response %s does not match expected fields: %#v", item.Name, response)
-	}
-	for index, record := range response.Records {
-		want := item.ExpectedRecords[index]
-		sourceRequestID, sourceErr := protocol.NewRequestIDFromBytes(mustHex(want.SourceRequestIDHex))
-		if sourceErr != nil {
-			return sourceErr
-		}
-		if record.ChargeID != want.ChargeID || record.OccurredAtMS != want.OccurredAtMS || record.Action != want.Action || record.Channel != want.Channel || record.SourceRequestID != sourceRequestID || record.ChargedAmount.String() != want.ChargedAmount {
-			return fmt.Errorf("billing query response %s record %d does not match", item.Name, index)
-		}
-	}
-	return nil
-}
-
-func encodeBillingRequest(item billingCase) ([]byte, error) {
+func encodeResponseRequest(item responseCase) ([]byte, error) {
 	requestID, err := protocol.NewRequestIDFromBytes(mustHex(item.RequestIDHex))
 	if err != nil {
 		return nil, err
@@ -575,17 +436,17 @@ func encodeBillingRequest(item billingCase) ([]byte, error) {
 	case protocol.SubscriptionsRequestKind:
 		return client.NewSubscriptionsRequest(requestID)
 	default:
-		return nil, fmt.Errorf("billing fixture %s is not a client request kind", item.Name)
+		return nil, fmt.Errorf("response fixture %s is not a client request kind", item.Name)
 	}
 }
 
-func validateBillingResponse(item billingCase, response []byte) error {
+func validateResponse(item responseCase, response []byte) error {
 	message, err := wire.Parse(response)
 	if err != nil {
-		return fmt.Errorf("billing response %s is invalid: %w", item.Name, err)
+		return fmt.Errorf("response response %s is invalid: %w", item.Name, err)
 	}
 	if uint64(message.Kind) != item.ExpectedResponseKind {
-		return fmt.Errorf("billing response %s kind=%d, want %d", item.Name, message.Kind, item.ExpectedResponseKind)
+		return fmt.Errorf("response response %s kind=%d, want %d", item.Name, message.Kind, item.ExpectedResponseKind)
 	}
 	requestID, err := protocol.NewRequestIDFromBytes(mustHex(item.RequestIDHex))
 	if err != nil {
@@ -595,104 +456,51 @@ func validateBillingResponse(item billingCase, response []byte) error {
 	case protocol.ActionResultKind:
 		result, parseErr := client.ParseActionResult(response)
 		if parseErr != nil {
-			return fmt.Errorf("billing ActionResult %s: %w", item.Name, parseErr)
+			return fmt.Errorf("response ActionResult %s: %w", item.Name, parseErr)
 		}
-		if result.RequestID != requestID || result.Success != item.ExpectedSuccess || result.ChargedAmount.String() != item.ExpectedChargedAmount || result.ErrorCode != item.ExpectedErrorCode {
-			return fmt.Errorf("billing ActionResult %s does not match expected fields", item.Name)
+		if result.RequestID != requestID || result.Success != item.ExpectedSuccess || result.ErrorCode != item.ExpectedErrorCode {
+			return fmt.Errorf("response ActionResult %s does not match expected fields", item.Name)
 		}
 	case protocol.SubscriptionsResponseKind:
 		result, parseErr := client.ParseSubscriptionsResponse(response)
 		if parseErr != nil {
-			return fmt.Errorf("billing SubscriptionsResponse %s: %w", item.Name, parseErr)
+			return fmt.Errorf("response SubscriptionsResponse %s: %w", item.Name, parseErr)
 		}
-		if result.RequestID != requestID || result.ChargedAmount.String() != item.ExpectedChargedAmount || !sameStrings(result.Channels, item.ExpectedChannels) {
-			return fmt.Errorf("billing SubscriptionsResponse %s does not match expected fields", item.Name)
+		if result.RequestID != requestID || !sameStrings(result.Channels, item.ExpectedChannels) {
+			return fmt.Errorf("response SubscriptionsResponse %s does not match expected fields", item.Name)
 		}
 	default:
-		return fmt.Errorf("billing response %s uses unsupported response kind %d", item.Name, message.Kind)
+		return fmt.Errorf("response response %s uses unsupported response kind %d", item.Name, message.Kind)
 	}
 	return nil
 }
 
-type billingBackend struct {
+type responseBackend struct {
 	memory *subscription.MemoryBackend
 }
 
-type billingQueryBackend struct{}
+type responseQueryBackend struct{}
 
-func (backend *billingQueryBackend) Subscribe(context.Context, protocol.PublicKey, protocol.RequestID, string) (protocol.Amount, error) {
-	return protocol.ZeroAmount, nil
-}
-
-func (backend *billingQueryBackend) Unsubscribe(context.Context, protocol.PublicKey, protocol.RequestID, string) (protocol.Amount, error) {
-	return protocol.ZeroAmount, nil
-}
-
-func (backend *billingQueryBackend) Subscriptions(context.Context, protocol.PublicKey, protocol.RequestID) ([]string, protocol.Amount, error) {
-	return []string{}, protocol.ZeroAmount, nil
-}
-
-func (backend *billingQueryBackend) ListChargeRecords(_ context.Context, _ protocol.PublicKey, request protocol.BillingRequest) (protocol.BillingPage, error) {
-	if request.Cursor == "reject" {
-		return protocol.BillingPage{}, protocol.ErrRejected
-	}
-	if request.Cursor == "cursor-2" {
-		return protocol.BillingPage{Currency: "BSV", Network: "testnet", Records: []protocol.ChargeRecord{}, NextCursor: ""}, nil
-	}
-	sourceRequestID, err := protocol.NewRequestIDFromBytes(mustHex("4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a"))
-	if err != nil {
-		return protocol.BillingPage{}, err
-	}
-	return protocol.BillingPage{
-		Currency: "BSV",
-		Network:  "testnet",
-		Records: []protocol.ChargeRecord{{
-			ChargeID: "operation-1", OccurredAtMS: 1_700_000_000_123, Action: "publish", Channel: "news",
-			SourceRequestID: sourceRequestID, ChargedAmount: protocol.Amount("0.001"),
-		}},
-		NextCursor: "cursor-2",
-	}, nil
-}
-
-func (backend *billingBackend) Subscribe(ctx context.Context, key protocol.PublicKey, requestID protocol.RequestID, channel string) (protocol.Amount, error) {
+func (backend *responseBackend) Subscribe(ctx context.Context, key protocol.PublicKey, id protocol.RequestID, channel string) error {
 	if channel == "reject" {
-		return "", protocol.ErrRejected
+		return protocol.ErrRejected
 	}
-	if _, err := backend.memory.Subscribe(ctx, key, requestID, channel); err != nil {
-		return "", err
-	}
-	return protocol.ZeroAmount, nil
+	return backend.memory.Subscribe(ctx, key, id, channel)
+}
+func (backend *responseBackend) Unsubscribe(ctx context.Context, key protocol.PublicKey, id protocol.RequestID, channel string) error {
+	return backend.memory.Unsubscribe(ctx, key, id, channel)
+}
+func (backend *responseBackend) Subscriptions(ctx context.Context, key protocol.PublicKey, id protocol.RequestID) ([]string, error) {
+	return backend.memory.Subscriptions(ctx, key, id)
 }
 
-func (backend *billingBackend) Unsubscribe(ctx context.Context, key protocol.PublicKey, requestID protocol.RequestID, channel string) (protocol.Amount, error) {
-	if _, err := backend.memory.Unsubscribe(ctx, key, requestID, channel); err != nil {
-		return "", err
-	}
-	return protocol.Amount("0.001"), nil
-}
+type responseDispatcher struct{}
 
-func (backend *billingBackend) Subscriptions(ctx context.Context, key protocol.PublicKey, requestID protocol.RequestID) ([]string, protocol.Amount, error) {
-	channels, _, err := backend.memory.Subscriptions(ctx, key, requestID)
-	if err != nil {
-		return nil, "", err
-	}
-	return channels, protocol.Amount("12.34"), nil
-}
-
-func (backend *billingBackend) ListChargeRecords(ctx context.Context, key protocol.PublicKey, request protocol.BillingRequest) (protocol.BillingPage, error) {
-	if err := protocol.ValidateBillingRequest(request); err != nil {
-		return protocol.BillingPage{}, err
-	}
-	return protocol.BillingPage{Currency: "BSV", Network: "mainnet", Records: []protocol.ChargeRecord{}, NextCursor: ""}, nil
-}
-
-type billingDispatcher struct{}
-
-func (billingDispatcher) Dispatch(_ context.Context, event service.PublishEvent) (protocol.Amount, error) {
+func (responseDispatcher) Dispatch(_ context.Context, event service.PublishEvent) error {
 	if event.Channel == "internal" {
-		return "", fmt.Errorf("broadcast dispatcher unavailable")
+		return fmt.Errorf("broadcast dispatcher unavailable")
 	}
-	return protocol.Amount("1.2"), nil
+	return nil
 }
 
 func dispatchExchangeResult() (dispatchExchange, error) {

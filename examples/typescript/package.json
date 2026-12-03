@@ -7,6 +7,6 @@
     "start": "node main.mjs"
   },
   "dependencies": {
-    "sat-subscription-protocol": "file:../../typescript"
+    "sat-subscription-protocol": "link:../../typescript"
   }
 }

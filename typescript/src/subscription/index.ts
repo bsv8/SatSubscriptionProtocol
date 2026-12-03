@@ -3,49 +3,33 @@ import {
   compareChannelsUtf8,
   ErrorCode,
   MAX_SUBSCRIPTIONS,
-  Amount,
-	BillingPage,
-	BillingRequest,
   PublicKey,
   RequestId,
   SSPError,
-	validateBillingRequest,
   validateChannel,
   validatePublicKey,
 } from "../protocol/index.js";
 
-/** Subscriptions 成功时 Backend 返回的列表和实际扣费结果。 */
-export interface SubscriptionQueryResult {
-  /** 同一事务边界读取的订阅列表。 */
-  readonly channels: readonly string[];
-  /** 同一事务边界实际扣除的金额。 */
-  readonly chargedAmount: Amount;
-}
-
-/** 按已认证 PublicKey 保存订阅状态并执行实际扣费的接口。 */
+/** 按已认证 PublicKey 维护订阅状态的接口。 */
 export interface Backend {
-  /** 在同一事务中检查、扣费并添加 channel。 */
+  /** 在同一事务中添加 channel。 */
   subscribe(
     remotePublicKey: PublicKey,
     requestId: RequestId,
     channel: string,
-  ): Amount | Promise<Amount>;
-  /** 在同一事务中检查、扣费并取消 channel。 */
+  ): void | Promise<void>;
+  /** 在同一事务中取消 channel。 */
   unsubscribe(
     remotePublicKey: PublicKey,
     requestId: RequestId,
     channel: string,
-  ): Amount | Promise<Amount>;
-  /** 在同一事务中查询列表并扣费。 */
+  ): void | Promise<void>;
+  /** 在同一事务中查询列表。 */
   subscriptions(
     remotePublicKey: PublicKey,
     requestId: RequestId,
-  ): SubscriptionQueryResult | Promise<SubscriptionQueryResult>;
-	/** 查询已认证身份自己的账单分页；免费和失败操作不应返回为 records。 */
-	listChargeRecords(
-		remotePublicKey: PublicKey,
-		request: BillingRequest,
-	): BillingPage | Promise<BillingPage>;
+  ): readonly string[] | Promise<readonly string[]>;
+
 }
 
 /** 校验并复制订阅集合，返回唯一的 UTF-8 字节升序表示。 */
@@ -113,34 +97,27 @@ export function matches(channels: readonly string[], publishChannel: string): bo
 export class MemoryBackend implements Backend {
   private readonly states = new Map<string, string[]>();
 
-  /** 原子、幂等地更新内存订阅集合；内存示例固定免费。 */
-  subscribe(remotePublicKey: PublicKey, _requestId: RequestId, channel: string): Amount {
+  /** 原子、幂等地更新内存订阅集合。 */
+  subscribe(remotePublicKey: PublicKey, _requestId: RequestId, channel: string): void {
     const key = keyString(remotePublicKey);
     const current = this.states.get(key) ?? [];
     this.states.set(key, subscribe(current, channel));
-    return "0";
   }
 
-  /** 原子、幂等地更新内存订阅集合；内存示例固定免费。 */
-  unsubscribe(remotePublicKey: PublicKey, _requestId: RequestId, channel: string): Amount {
+  /** 原子、幂等地更新内存订阅集合。 */
+  unsubscribe(remotePublicKey: PublicKey, _requestId: RequestId, channel: string): void {
     const key = keyString(remotePublicKey);
     const current = this.states.get(key) ?? [];
     this.states.set(key, unsubscribe(current, channel));
-    return "0";
   }
 
-  /** 返回该身份的规范订阅集合新副本；内存示例固定免费。 */
-  subscriptions(remotePublicKey: PublicKey, _requestId: RequestId): SubscriptionQueryResult {
+  /** 返回该身份的规范订阅集合新副本。 */
+  subscriptions(remotePublicKey: PublicKey, _requestId: RequestId): readonly string[] {
     const key = keyString(remotePublicKey);
-    return { channels: normalizeSubscriptions(this.states.get(key) ?? []), chargedAmount: "0" };
+    return normalizeSubscriptions(this.states.get(key) ?? []);
   }
 
-	/** 返回空的进程内账单页；真实账单必须由生产 Backend 持久化提供。 */
-	listChargeRecords(remotePublicKey: PublicKey, request: BillingRequest): BillingPage {
-		keyString(remotePublicKey);
-		validateBillingRequest(request);
-		return { currency: "BSV", network: "mainnet", records: [], nextCursor: "" };
-	}
+
 }
 
 function keyString(remotePublicKey: PublicKey): string {

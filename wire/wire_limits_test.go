@@ -41,7 +41,7 @@ func TestFrozenLimitBoundaries(t *testing.T) {
 			t.Fatalf("normalized subscription count = %d, want %d", len(normalized), protocol.MaxSubscriptions)
 		}
 		if _, err := wire.EncodeSubscriptionsResponseDocument(protocol.SubscriptionsResponse{
-			RequestID: testRequestID(), ChargedAmount: protocol.ZeroAmount, Channels: atLimit,
+			RequestID: testRequestID(), Channels: atLimit,
 		}); err != nil {
 			t.Fatalf("response at subscription limit was rejected: %v", err)
 		}
@@ -50,7 +50,7 @@ func TestFrozenLimitBoundaries(t *testing.T) {
 		_, err = subscription.NormalizeSubscriptions(overLimit)
 		requireErrorCode(t, err, protocol.CodeInvalidSubscriptions)
 		_, err = wire.EncodeSubscriptionsResponseDocument(protocol.SubscriptionsResponse{
-			RequestID: testRequestID(), ChargedAmount: protocol.ZeroAmount, Channels: overLimit,
+			RequestID: testRequestID(), Channels: overLimit,
 		})
 		requireErrorCode(t, err, protocol.CodeInvalidSubscriptions)
 	})

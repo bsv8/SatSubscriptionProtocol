@@ -68,63 +68,18 @@
     },
     {
       "name": "response-duplicate-channel",
-      "wire_hex": "8301055830835820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f613082646e657773646e657773",
+      "wire_hex": "830105582e825820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f82646e657773646e657773",
       "expected_code": "INVALID_SUBSCRIPTIONS"
     },
     {
       "name": "response-unsorted-channel",
-      "wire_hex": "8301055832835820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f613082646e65777366616c65727473",
+      "wire_hex": "8301055830825820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f82646e65777366616c65727473",
       "expected_code": "INVALID_SUBSCRIPTIONS"
     },
     {
       "name": "response-wildcard-mixed",
-      "wire_hex": "830105582d835820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f613082612a646e657773",
+      "wire_hex": "830105582b825820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f82612a646e657773",
       "expected_code": "INVALID_SUBSCRIPTIONS"
-    },
-    {
-      "name": "response-invalid-amount-leading-zero",
-      "wire_hex": "8301055827835820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f62303080",
-      "expected_code": "INVALID_WIRE"
-    },
-    {
-      "name": "response-invalid-amount-scale",
-      "wire_hex": "830105583a835820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f75302e3030303030303030303030303030303030303180",
-      "expected_code": "INVALID_WIRE"
-    },
-    {
-      "name": "response-invalid-amount-negative",
-      "wire_hex": "8301055827835820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f622d3180",
-      "expected_code": "INVALID_WIRE"
-    },
-    {
-      "name": "response-invalid-amount-positive-sign",
-      "wire_hex": "8301055827835820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f622b3180",
-      "expected_code": "INVALID_WIRE"
-    },
-    {
-      "name": "response-invalid-amount-trailing-zero",
-      "wire_hex": "8301055828835820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f63312e3080",
-      "expected_code": "INVALID_WIRE"
-    },
-    {
-      "name": "response-invalid-amount-fraction-trailing-zeros",
-      "wire_hex": "830105582b835820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f66312e3233303080",
-      "expected_code": "INVALID_WIRE"
-    },
-    {
-      "name": "response-invalid-amount-exponent",
-      "wire_hex": "8301055829835820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f6431652d3380",
-      "expected_code": "INVALID_WIRE"
-    },
-    {
-      "name": "response-invalid-amount-nineteen-decimal-places",
-      "wire_hex": "830105583a835820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f75302e3030303030303030303030303030303030303180",
-      "expected_code": "INVALID_WIRE"
-    },
-    {
-      "name": "response-invalid-amount-amount-too-long",
-      "wire_hex": "8301055867835820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f7841313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313180",
-      "expected_code": "INVALID_WIRE"
     },
     {
       "name": "non-canonical-publish-array",
@@ -133,27 +88,22 @@
     },
     {
       "name": "non-canonical-response-text",
-      "wire_hex": "830105582c835820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f61308178046e657773",
+      "wire_hex": "830105582a825820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f8178046e657773",
       "expected_code": "NON_CANONICAL_CBOR"
     },
     {
       "name": "action-success-with-error",
-      "wire_hex": "830106582f845820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1ff561306852454a4543544544",
-      "expected_code": "INVALID_WIRE"
-    },
-    {
-      "name": "action-failure-with-charge",
-      "wire_hex": "830106582f845820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1ff461316852454a4543544544",
+      "wire_hex": "830106582d835820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1ff56852454a4543544544",
       "expected_code": "INVALID_WIRE"
     },
     {
       "name": "action-failure-with-empty-error",
-      "wire_hex": "8301065827845820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1ff4613060",
+      "wire_hex": "8301065825835820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1ff460",
       "expected_code": "INVALID_WIRE"
     },
     {
       "name": "action-unknown-error",
-      "wire_hex": "830106582b845820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1ff46130644e4f5045",
+      "wire_hex": "8301065829835820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1ff4644e4f5045",
       "expected_code": "INVALID_WIRE"
     },
     {
@@ -180,6 +130,26 @@
       "name": "oversized-document-claim",
       "wire_hex": "8301015a00100000",
       "expected_code": "MESSAGE_TOO_LARGE"
+    },
+    {
+      "name": "legacy-amount-5",
+      "wire_hex": "83010558268358200606060606060606060606060606060606060606060606060606060606060606613080",
+      "expected_code": "INVALID_WIRE"
+    },
+    {
+      "name": "legacy-amount-6",
+      "wire_hex": "830106582b8458200909090909090909090909090909090909090909090909090909090909090909f56531322e333460",
+      "expected_code": "INVALID_WIRE"
+    },
+    {
+      "name": "removed-kind-7",
+      "wire_hex": "830107582f8558200a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a001b0000018bcfe568000260",
+      "expected_code": "UNSUPPORTED_KIND"
+    },
+    {
+      "name": "removed-kind-8",
+      "wire_hex": "830108587f8758200a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0af563425356676d61696e6e65748186666f702d3030311b0000018bcfe5687b677075626c697368646e65777358200c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c65302e303031666e6578742d3160",
+      "expected_code": "UNSUPPORTED_KIND"
     }
   ]
 }

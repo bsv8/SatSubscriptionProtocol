@@ -27,19 +27,19 @@ const [newsResult, alertsResult] = await Promise.all([
 // 响应可乱序，按 ActionResult.requestId 关联原请求。
 for (const result of [newsResult, alertsResult]) {
   const action = parseActionResult(result.response);
-  console.log("action result（动作结果）:", action.requestId, action.chargedAmount);
+  console.log("action result（动作结果）:", action.requestId, action.success);
 }
 
 const queryId = newRequestId();
 const queryResult = await session.handleMessage(newSubscriptionsRequest(queryId));
 const subscriptions = parseSubscriptionsResponse(queryResult.response);
-console.log("subscriptions（订阅列表）:", subscriptions.channels, "charged_amount（实际扣费）:", subscriptions.chargedAmount);
+console.log("subscriptions（订阅列表）:", subscriptions.channels);
 
-// 同一编号重复到达会静默丢弃，不执行、不扣费、不返回历史结果。
+// 同一编号重复到达会静默丢弃，不执行、不返回历史结果。
 const duplicate = await session.handleMessage(newSubscribe(newsId, "news"));
 console.log("duplicate suppressed（重复编号已丢弃）:", duplicate.suppressed);
 
 const publishId = newRequestId();
 const publishResult = await session.handleMessage(newPublish(publishId, "news", new TextEncoder().encode(` {"title":"hello"} `)));
 console.log("publish accepted（发布已接受）:", parseActionResult(publishResult.response).success, "events（广播事件）:", dispatcher.events().length);
-// Publish 成功表示服务端已接受、扣费并开始广播，不代表订阅者已经收到。
+// Publish 成功表示服务端已接受并开始广播，不代表订阅者已经收到。

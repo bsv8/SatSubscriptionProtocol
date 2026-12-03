@@ -2,7 +2,6 @@ package service_test
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -33,7 +32,7 @@ func TestSessionReturnsActionResultsAndExactPublishEvent(t *testing.T) {
 		t.Fatalf("Subscribe result = %#v, %v", result, err)
 	}
 	subscribeAction, err := client.ParseActionResult(result.Response)
-	if err != nil || subscribeAction.RequestID != subscribeID || !subscribeAction.Success || subscribeAction.ChargedAmount != protocol.ZeroAmount || subscribeAction.ErrorCode != "" {
+	if err != nil || subscribeAction.RequestID != subscribeID || !subscribeAction.Success || subscribeAction.ErrorCode != "" {
 		t.Fatalf("Subscribe ActionResult = %#v, %v", subscribeAction, err)
 	}
 
@@ -47,7 +46,7 @@ func TestSessionReturnsActionResultsAndExactPublishEvent(t *testing.T) {
 		t.Fatalf("SubscriptionsRequest result = %#v, %v", result, err)
 	}
 	response, err := client.ParseSubscriptionsResponse(result.Response)
-	if err != nil || response.RequestID != queryID || response.ChargedAmount != protocol.ZeroAmount || !sameStrings(response.Channels, []string{"news"}) {
+	if err != nil || response.RequestID != queryID || !sameStrings(response.Channels, []string{"news"}) {
 		t.Fatalf("SubscriptionsResponse = %#v, %v", response, err)
 	}
 
@@ -66,7 +65,7 @@ func TestSessionReturnsActionResultsAndExactPublishEvent(t *testing.T) {
 		t.Fatalf("Publish ActionResult = %#v, %v", publishAction, err)
 	}
 	events := dispatcher.Events()
-	if len(events) != 1 || events[0].RequestID != publishID || events[0].PayerID != key || events[0].Channel != "news" || string(events[0].ContentJSON) != string(content) {
+	if len(events) != 1 || events[0].RequestID != publishID || events[0].PublisherID != key || events[0].Channel != "news" || string(events[0].ContentJSON) != string(content) {
 		t.Fatalf("dispatcher event = %#v", events)
 	}
 
@@ -151,8 +150,8 @@ func TestSessionSuppressesConcurrentDuplicateAndAllowsDifferentIDsToRunInParalle
 	}
 }
 
-func TestSessionSuppressesLocallyWhileDispatcherOwnsCrossSessionIdempotency(t *testing.T) {
-	dispatcher := &persistentDispatcher{}
+func TestSessionSuppressesDuplicatesOnlyWithinOneStream(t *testing.T) {
+	dispatcher := service.NewRecordingDispatcher()
 	wireBytes, err := client.NewPublish(requestID(13), "news", []byte(`{"n":1}`))
 	if err != nil {
 		t.Fatal(err)
@@ -180,21 +179,21 @@ func TestSessionSuppressesLocallyWhileDispatcherOwnsCrossSessionIdempotency(t *t
 	differentContentSession := service.NewSession(fixedKey(), nil, dispatcher)
 	differentContentResult, err := differentContentSession.HandleMessage(context.Background(), differentContentWire)
 	if err != nil || !differentContentResult.HasResponse || differentContentResult.Suppressed {
-		t.Fatalf("same payer/request_id different content result = %#v, %v", differentContentResult, err)
+		t.Fatalf("same publisher/request_id different content result = %#v, %v", differentContentResult, err)
 	}
-	differentPayer := fixedKey()
-	differentPayer[1] = 14
-	differentPayerSession := service.NewSession(differentPayer, nil, dispatcher)
-	differentPayerResult, err := differentPayerSession.HandleMessage(context.Background(), wireBytes)
-	if err != nil || !differentPayerResult.HasResponse || differentPayerResult.Suppressed {
-		t.Fatalf("different payer result = %#v, %v", differentPayerResult, err)
+	differentPublisher := fixedKey()
+	differentPublisher[1] = 14
+	differentPublisherSession := service.NewSession(differentPublisher, nil, dispatcher)
+	differentPublisherResult, err := differentPublisherSession.HandleMessage(context.Background(), wireBytes)
+	if err != nil || !differentPublisherResult.HasResponse || differentPublisherResult.Suppressed {
+		t.Fatalf("different publisher result = %#v, %v", differentPublisherResult, err)
 	}
-	if dispatcher.calls != 3 {
-		t.Fatalf("dispatcher calls = %d, want 3", dispatcher.calls)
+	if len(dispatcher.Events()) != 4 {
+		t.Fatalf("dispatcher calls = %d, want 4", len(dispatcher.Events()))
 	}
 	secondSession.Close()
 	differentContentSession.Close()
-	differentPayerSession.Close()
+	differentPublisherSession.Close()
 }
 
 func TestSessionDoesNotSerializeDifferentIDs(t *testing.T) {
@@ -253,7 +252,7 @@ func TestSessionReturnsActionResultForBusinessValidationFailure(t *testing.T) {
 		t.Fatalf("invalid business request result = %#v, %v", result, err)
 	}
 	action, err := client.ParseActionResult(result.Response)
-	if err != nil || action.RequestID != id || action.Success || action.ChargedAmount != protocol.ZeroAmount || action.ErrorCode != protocol.ActionErrorInvalidRequest {
+	if err != nil || action.RequestID != id || action.Success || action.ErrorCode != protocol.ActionErrorInvalidRequest {
 		t.Fatalf("invalid request ActionResult = %#v, %v", action, err)
 	}
 }
@@ -326,7 +325,7 @@ func TestSessionClassifiesInvalidBackendDataAsBackendFailure(t *testing.T) {
 		t.Fatalf("backend cause classification = %q, cause=%v", protocol.ErrorCodeOf(result.Cause), result.Cause)
 	}
 	action, err := client.ParseActionResult(result.Response)
-	if err != nil || action.ErrorCode != protocol.ActionErrorInternalError || action.ChargedAmount != protocol.ZeroAmount {
+	if err != nil || action.ErrorCode != protocol.ActionErrorInternalError {
 		t.Fatalf("invalid backend data ActionResult = %#v, %v", action, err)
 	}
 }
@@ -352,120 +351,8 @@ func TestSessionKeepsBusinessResponseAndCauseSeparate(t *testing.T) {
 	}
 }
 
-func TestSessionReturnsActualChargedAmounts(t *testing.T) {
-	key := fixedKey()
-	session := service.NewSession(key, &pricedBackend{}, &pricedDispatcher{})
-
-	subscribeWire, err := client.NewSubscribe(requestID(22), "news")
-	if err != nil {
-		t.Fatal(err)
-	}
-	result, err := session.HandleMessage(context.Background(), subscribeWire)
-	if err != nil {
-		t.Fatal(err)
-	}
-	action, err := client.ParseActionResult(result.Response)
-	if err != nil || action.ChargedAmount != protocol.Amount("0.001") {
-		t.Fatalf("Subscribe amount = %#v, %v", action, err)
-	}
-
-	unsubscribeWire, err := client.NewUnsubscribe(requestID(23), "news")
-	if err != nil {
-		t.Fatal(err)
-	}
-	result, err = session.HandleMessage(context.Background(), unsubscribeWire)
-	if err != nil {
-		t.Fatal(err)
-	}
-	action, err = client.ParseActionResult(result.Response)
-	if err != nil || action.ChargedAmount != protocol.Amount("12.34") {
-		t.Fatalf("Unsubscribe amount = %#v, %v", action, err)
-	}
-
-	queryWire, err := client.NewSubscriptionsRequest(requestID(24))
-	if err != nil {
-		t.Fatal(err)
-	}
-	result, err = session.HandleMessage(context.Background(), queryWire)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response, err := client.ParseSubscriptionsResponse(result.Response)
-	if err != nil || response.ChargedAmount != protocol.Amount("0.123456789012345678") {
-		t.Fatalf("Subscriptions amount = %#v, %v", response, err)
-	}
-
-	publishWire, err := client.NewPublish(requestID(25), "news", []byte("{}"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	result, err = session.HandleMessage(context.Background(), publishWire)
-	if err != nil {
-		t.Fatal(err)
-	}
-	action, err = client.ParseActionResult(result.Response)
-	if err != nil || action.ChargedAmount != protocol.Amount("1.2") {
-		t.Fatalf("Publish amount = %#v, %v", action, err)
-	}
-}
-
-func TestSessionHandlesBillingRequestAndKeepsOuterIdentity(t *testing.T) {
-	key := fixedKey()
-	sourceRequestID := requestID(44)
-	backend := &billingQueryBackend{page: protocol.BillingPage{
-		Currency: "BSV",
-		Network:  "testnet",
-		Records: []protocol.ChargeRecord{{
-			ChargeID:        "operation-1",
-			OccurredAtMS:    1_700_000_000_123,
-			Action:          "publish",
-			Channel:         "news",
-			SourceRequestID: sourceRequestID,
-			ChargedAmount:   protocol.Amount("0.001"),
-		}},
-		NextCursor: "cursor-2",
-	}}
-	session := service.NewSession(key, backend, service.NewRecordingDispatcher())
-	requestIDValue := requestID(43)
-	requestWire, err := client.NewBillingRequest(requestIDValue, 1_700_000_000_000, 1_700_000_001_000, 10, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	result, handleErr := session.HandleMessage(context.Background(), requestWire)
-	if handleErr != nil || !result.HasResponse || result.Suppressed {
-		t.Fatalf("BillingRequest result = %#v, %v", result, handleErr)
-	}
-	response, err := client.ParseBillingResponse(result.Response)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if response.RequestID != requestIDValue || !response.Success || response.Currency != "BSV" || response.Network != "testnet" || response.NextCursor != "cursor-2" || len(response.Records) != 1 {
-		t.Fatalf("BillingResponse = %#v", response)
-	}
-	if response.Records[0].SourceRequestID != sourceRequestID || response.Records[0].ChargedAmount != protocol.Amount("0.001") {
-		t.Fatalf("BillingResponse record = %#v", response.Records[0])
-	}
-	if backend.key != key || backend.request != (protocol.BillingRequest{RequestID: requestIDValue, FromMS: 1_700_000_000_000, ToMS: 1_700_000_001_000, Limit: 10, Cursor: ""}) {
-		t.Fatalf("Backend received key/request = %v/%#v", backend.key, backend.request)
-	}
-
-	rejected := service.NewSession(key, &billingQueryBackend{err: protocol.ErrRejected}, service.NewRecordingDispatcher())
-	rejectedWire, err := client.NewBillingRequest(requestID(45), 0, 1, 1, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	rejectedResult, handleErr := rejected.HandleMessage(context.Background(), rejectedWire)
-	if handleErr != nil || !rejectedResult.HasResponse {
-		t.Fatalf("rejected BillingRequest = %#v, %v", rejectedResult, handleErr)
-	}
-	rejectedResponse, err := client.ParseBillingResponse(rejectedResult.Response)
-	if err != nil || rejectedResponse.Success || rejectedResponse.ErrorCode != protocol.ActionErrorRejected || len(rejectedResponse.Records) != 0 {
-		t.Fatalf("rejected BillingResponse = %#v, %v", rejectedResponse, err)
-	}
-}
-
 func TestSameActionWithDifferentRequestIDsChargesAgain(t *testing.T) {
-	backend := &chargeCountingBackend{}
+	backend := &countingActionsBackend{}
 	session := service.NewSession(fixedKey(), backend, service.NewRecordingDispatcher())
 
 	for value := byte(1); value <= 2; value++ {
@@ -478,7 +365,7 @@ func TestSameActionWithDifferentRequestIDsChargesAgain(t *testing.T) {
 			t.Fatalf("Subscribe %d result = %#v, %v", value, result, handleErr)
 		}
 		action, parseErr := client.ParseActionResult(result.Response)
-		if parseErr != nil || action.ChargedAmount != protocol.Amount("0.001") {
+		if parseErr != nil {
 			t.Fatalf("Subscribe %d amount = %#v, %v", value, action, parseErr)
 		}
 	}
@@ -492,7 +379,7 @@ func TestSameActionWithDifferentRequestIDsChargesAgain(t *testing.T) {
 			t.Fatalf("Unsubscribe %d result = %#v, %v", value, result, handleErr)
 		}
 		action, parseErr := client.ParseActionResult(result.Response)
-		if parseErr != nil || action.ChargedAmount != protocol.Amount("0.001") {
+		if parseErr != nil {
 			t.Fatalf("Unsubscribe %d amount = %#v, %v", value, action, parseErr)
 		}
 	}
@@ -550,176 +437,81 @@ func (err *backendTestError) Error() string {
 
 type invalidSubscriptionsBackend struct{}
 
-func (backend *invalidSubscriptionsBackend) Subscribe(context.Context, protocol.PublicKey, protocol.RequestID, string) (protocol.Amount, error) {
-	return protocol.ZeroAmount, nil
+func (backend *invalidSubscriptionsBackend) Subscribe(context.Context, protocol.PublicKey, protocol.RequestID, string) error {
+	return nil
 }
 
-func (backend *invalidSubscriptionsBackend) Unsubscribe(context.Context, protocol.PublicKey, protocol.RequestID, string) (protocol.Amount, error) {
-	return protocol.ZeroAmount, nil
+func (backend *invalidSubscriptionsBackend) Unsubscribe(context.Context, protocol.PublicKey, protocol.RequestID, string) error {
+	return nil
 }
 
-func (backend *invalidSubscriptionsBackend) Subscriptions(context.Context, protocol.PublicKey, protocol.RequestID) ([]string, protocol.Amount, error) {
-	return []string{"news", "news"}, protocol.ZeroAmount, nil
+func (backend *invalidSubscriptionsBackend) Subscriptions(context.Context, protocol.PublicKey, protocol.RequestID) ([]string, error) {
+	return []string{"news", "news"}, nil
 }
 
-func (backend *invalidSubscriptionsBackend) ListChargeRecords(context.Context, protocol.PublicKey, protocol.BillingRequest) (protocol.BillingPage, error) {
-	return emptyBillingPage(), nil
-}
-
-type chargeCountingBackend struct {
+type countingActionsBackend struct {
 	subscribeCalls   int
 	unsubscribeCalls int
 }
 
-func (backend *chargeCountingBackend) Subscribe(context.Context, protocol.PublicKey, protocol.RequestID, string) (protocol.Amount, error) {
+func (backend *countingActionsBackend) Subscribe(context.Context, protocol.PublicKey, protocol.RequestID, string) error {
 	backend.subscribeCalls++
-	return protocol.Amount("0.001"), nil
+	return nil
 }
 
-func (backend *chargeCountingBackend) Unsubscribe(context.Context, protocol.PublicKey, protocol.RequestID, string) (protocol.Amount, error) {
+func (backend *countingActionsBackend) Unsubscribe(context.Context, protocol.PublicKey, protocol.RequestID, string) error {
 	backend.unsubscribeCalls++
-	return protocol.Amount("0.001"), nil
+	return nil
 }
 
-func (backend *chargeCountingBackend) Subscriptions(context.Context, protocol.PublicKey, protocol.RequestID) ([]string, protocol.Amount, error) {
-	return []string{}, protocol.ZeroAmount, nil
+func (backend *countingActionsBackend) Subscriptions(context.Context, protocol.PublicKey, protocol.RequestID) ([]string, error) {
+	return []string{}, nil
 }
 
-func (backend *chargeCountingBackend) ListChargeRecords(context.Context, protocol.PublicKey, protocol.BillingRequest) (protocol.BillingPage, error) {
-	return emptyBillingPage(), nil
+func (backend *failingBackend) Subscribe(context.Context, protocol.PublicKey, protocol.RequestID, string) error {
+	return backend.err
 }
 
-func (backend *failingBackend) Subscribe(context.Context, protocol.PublicKey, protocol.RequestID, string) (protocol.Amount, error) {
-	return "", backend.err
+func (backend *failingBackend) Unsubscribe(context.Context, protocol.PublicKey, protocol.RequestID, string) error {
+	return backend.err
 }
 
-func (backend *failingBackend) Unsubscribe(context.Context, protocol.PublicKey, protocol.RequestID, string) (protocol.Amount, error) {
-	return "", backend.err
-}
-
-func (backend *failingBackend) Subscriptions(context.Context, protocol.PublicKey, protocol.RequestID) ([]string, protocol.Amount, error) {
-	return nil, "", backend.err
-}
-
-func (backend *failingBackend) ListChargeRecords(context.Context, protocol.PublicKey, protocol.BillingRequest) (protocol.BillingPage, error) {
-	return protocol.BillingPage{}, backend.err
+func (backend *failingBackend) Subscriptions(context.Context, protocol.PublicKey, protocol.RequestID) ([]string, error) {
+	return nil, backend.err
 }
 
 type failingDispatcher struct {
 	err error
 }
 
-func (dispatcher *failingDispatcher) Dispatch(context.Context, service.PublishEvent) (protocol.Amount, error) {
-	return "", dispatcher.err
-}
-
-type persistentPublishKey struct {
-	payer     protocol.PublicKey
-	requestID protocol.RequestID
-	digest    [32]byte
-}
-
-type persistentDispatcher struct {
-	mu      sync.Mutex
-	calls   int
-	results map[persistentPublishKey]protocol.Amount
-}
-
-func (dispatcher *persistentDispatcher) Dispatch(_ context.Context, event service.PublishEvent) (protocol.Amount, error) {
-	dispatcher.mu.Lock()
-	defer dispatcher.mu.Unlock()
-	if dispatcher.results == nil {
-		dispatcher.results = make(map[persistentPublishKey]protocol.Amount)
-	}
-	wire, err := client.NewPublish(event.RequestID, event.Channel, event.ContentJSON)
-	if err != nil {
-		return "", err
-	}
-	key := persistentPublishKey{payer: event.PayerID, requestID: event.RequestID, digest: sha256.Sum256(wire)}
-	if amount, ok := dispatcher.results[key]; ok {
-		return amount, nil
-	}
-	dispatcher.calls++
-	dispatcher.results[key] = "0.001"
-	return "0.001", nil
+func (dispatcher *failingDispatcher) Dispatch(context.Context, service.PublishEvent) error {
+	return dispatcher.err
 }
 
 type pricedBackend struct{}
 
-func (backend *pricedBackend) Subscribe(context.Context, protocol.PublicKey, protocol.RequestID, string) (protocol.Amount, error) {
-	return "0.001", nil
-}
-
-func (backend *pricedBackend) Unsubscribe(context.Context, protocol.PublicKey, protocol.RequestID, string) (protocol.Amount, error) {
-	return "12.34", nil
-}
-
-func (backend *pricedBackend) Subscriptions(context.Context, protocol.PublicKey, protocol.RequestID) ([]string, protocol.Amount, error) {
-	return []string{"news"}, "0.123456789012345678", nil
-}
-
-func (backend *pricedBackend) ListChargeRecords(context.Context, protocol.PublicKey, protocol.BillingRequest) (protocol.BillingPage, error) {
-	return emptyBillingPage(), nil
-}
-
 type pricedDispatcher struct{}
-
-func (dispatcher *pricedDispatcher) Dispatch(context.Context, service.PublishEvent) (protocol.Amount, error) {
-	return "1.2", nil
-}
-
-type billingQueryBackend struct {
-	page    protocol.BillingPage
-	err     error
-	key     protocol.PublicKey
-	request protocol.BillingRequest
-}
-
-func (backend *billingQueryBackend) Subscribe(context.Context, protocol.PublicKey, protocol.RequestID, string) (protocol.Amount, error) {
-	return protocol.ZeroAmount, nil
-}
-
-func (backend *billingQueryBackend) Unsubscribe(context.Context, protocol.PublicKey, protocol.RequestID, string) (protocol.Amount, error) {
-	return protocol.ZeroAmount, nil
-}
-
-func (backend *billingQueryBackend) Subscriptions(context.Context, protocol.PublicKey, protocol.RequestID) ([]string, protocol.Amount, error) {
-	return []string{}, protocol.ZeroAmount, nil
-}
-
-func (backend *billingQueryBackend) ListChargeRecords(_ context.Context, key protocol.PublicKey, request protocol.BillingRequest) (protocol.BillingPage, error) {
-	backend.key = key
-	backend.request = request
-	if backend.err != nil {
-		return protocol.BillingPage{}, backend.err
-	}
-	return backend.page, nil
-}
 
 type barrierBackend struct {
 	started chan struct{}
 	release chan struct{}
 }
 
-func (backend *barrierBackend) Subscribe(context.Context, protocol.PublicKey, protocol.RequestID, string) (protocol.Amount, error) {
+func (backend *barrierBackend) Subscribe(context.Context, protocol.PublicKey, protocol.RequestID, string) error {
 	backend.started <- struct{}{}
 	<-backend.release
-	return protocol.ZeroAmount, nil
+	return nil
 }
 
-func (backend *barrierBackend) Unsubscribe(context.Context, protocol.PublicKey, protocol.RequestID, string) (protocol.Amount, error) {
-	return protocol.ZeroAmount, nil
+func (backend *barrierBackend) Unsubscribe(context.Context, protocol.PublicKey, protocol.RequestID, string) error {
+	return nil
 }
 
-func (backend *barrierBackend) Subscriptions(context.Context, protocol.PublicKey, protocol.RequestID) ([]string, protocol.Amount, error) {
-	return []string{}, protocol.ZeroAmount, nil
+func (backend *barrierBackend) Subscriptions(context.Context, protocol.PublicKey, protocol.RequestID) ([]string, error) {
+	return []string{}, nil
 }
 
-func (backend *barrierBackend) ListChargeRecords(context.Context, protocol.PublicKey, protocol.BillingRequest) (protocol.BillingPage, error) {
-	return emptyBillingPage(), nil
-}
-
-func (backend *countingBackend) Subscribe(ctx context.Context, key protocol.PublicKey, id protocol.RequestID, channel string) (protocol.Amount, error) {
+func (backend *countingBackend) Subscribe(ctx context.Context, key protocol.PublicKey, id protocol.RequestID, channel string) error {
 	backend.mu.Lock()
 	backend.calls++
 	if backend.delegate == nil {
@@ -730,35 +522,24 @@ func (backend *countingBackend) Subscribe(ctx context.Context, key protocol.Publ
 	return delegate.Subscribe(ctx, key, id, channel)
 }
 
-func (backend *countingBackend) Unsubscribe(ctx context.Context, key protocol.PublicKey, id protocol.RequestID, channel string) (protocol.Amount, error) {
+func (backend *countingBackend) Unsubscribe(ctx context.Context, key protocol.PublicKey, id protocol.RequestID, channel string) error {
 	if backend.delegate == nil {
 		backend.delegate = subscription.NewMemoryBackend()
 	}
 	return backend.delegate.Unsubscribe(ctx, key, id, channel)
 }
 
-func (backend *countingBackend) Subscriptions(ctx context.Context, key protocol.PublicKey, id protocol.RequestID) ([]string, protocol.Amount, error) {
+func (backend *countingBackend) Subscriptions(ctx context.Context, key protocol.PublicKey, id protocol.RequestID) ([]string, error) {
 	if backend.delegate == nil {
 		backend.delegate = subscription.NewMemoryBackend()
 	}
 	return backend.delegate.Subscriptions(ctx, key, id)
 }
 
-func (backend *countingBackend) ListChargeRecords(ctx context.Context, key protocol.PublicKey, request protocol.BillingRequest) (protocol.BillingPage, error) {
-	if backend.delegate == nil {
-		backend.delegate = subscription.NewMemoryBackend()
-	}
-	return backend.delegate.ListChargeRecords(ctx, key, request)
-}
-
 func (backend *countingBackend) subscribeCalls() int {
 	backend.mu.Lock()
 	defer backend.mu.Unlock()
 	return backend.calls
-}
-
-func emptyBillingPage() protocol.BillingPage {
-	return protocol.BillingPage{Currency: "BSV", Network: "mainnet", Records: []protocol.ChargeRecord{}, NextCursor: ""}
 }
 
 func fixedKey() protocol.PublicKey {

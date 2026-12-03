@@ -13,8 +13,6 @@ import {
   encodeWire,
   newPublish,
   newActionResult,
-  newBillingRequest,
-  newBillingResponse,
   newSubscriptionsResponse,
   newSubscribe,
   newSubscriptionsRequest,
@@ -22,7 +20,6 @@ import {
   normalizeSubscriptions,
   parse,
   parseActionResult,
-  parseBillingResponse,
   parseSubscriptionsResponse,
   matches,
   subscribe,
@@ -69,11 +66,8 @@ async function run() {
     case "dispatch":
       value = await dispatchExchange();
       break;
-    case "billing":
-      value = await billingExchange();
-      break;
-    case "billing-query":
-      value = await billingQueryExchange();
+    case "response":
+      value = await responseExchange();
       break;
     default:
       throw new Error(`unknown mode ${mode}`);
@@ -98,19 +92,9 @@ async function encodeFixtures() {
       case Kind.SubscriptionsRequest:
         wire = newSubscriptionsRequest(fromHex(item.request_id_hex));
         break;
-      case Kind.BillingRequest:
-        wire = newBillingRequest(
-          fromHex(item.request_id_hex),
-          BigInt(item.from_ms),
-          BigInt(item.to_ms),
-          item.limit,
-          item.cursor,
-        );
-        break;
       case Kind.SubscriptionsResponse:
         wire = newSubscriptionsResponse({
           requestId: fromHex(item.request_id_hex),
-          chargedAmount: item.charged_amount,
           channels: item.channels,
         });
         break;
@@ -118,25 +102,6 @@ async function encodeFixtures() {
         wire = newActionResult({
           requestId: fromHex(item.request_id_hex),
           success: item.success,
-          chargedAmount: item.charged_amount,
-          errorCode: item.error_code,
-        });
-        break;
-      case Kind.BillingResponse:
-        wire = newBillingResponse({
-          requestId: fromHex(item.request_id_hex),
-          success: item.success,
-          currency: item.currency,
-          network: item.network,
-          records: item.records.map((record) => ({
-            chargeId: record.charge_id,
-            occurredAtMs: BigInt(record.occurred_at_ms),
-            action: record.action,
-            channel: record.channel,
-            sourceRequestId: fromHex(record.source_request_id_hex),
-            chargedAmount: record.charged_amount,
-          })),
-          nextCursor: item.next_cursor,
           errorCode: item.error_code,
         });
         break;
@@ -191,7 +156,7 @@ async function serviceExchange() {
       has_response: Boolean(result.response),
       events: dispatcher.events().map((event) => ({
         request_id_hex: toHex(event.requestId),
-        payer_id_hex: toHex(event.payerId),
+        payer_id_hex: toHex(event.publisherId),
         channel: event.channel,
         content_json_hex: toHex(event.contentJson),
       })),
@@ -201,25 +166,22 @@ async function serviceExchange() {
   }
 }
 
-async function billingExchange() {
-  const fixture = await readFixture("billing-v1.json");
+async function responseExchange() {
+  const fixture = await readFixture("responses-v1.json");
   const key = fromHex(fixture.payer_id_hex);
   const memory = new MemoryBackend();
   const backend = {
     subscribe(remotePublicKey, requestId, channel) {
       if (channel === "reject") {
-        throw Object.assign(new Error("余额不足"), { code: ActionErrorCode.REJECTED });
+        throw Object.assign(new Error("订阅被拒绝"), { code: ActionErrorCode.REJECTED });
       }
       memory.subscribe(remotePublicKey, requestId, channel);
-      return "0";
     },
     unsubscribe(remotePublicKey, requestId, channel) {
       memory.unsubscribe(remotePublicKey, requestId, channel);
-      return "0.001";
     },
     subscriptions(remotePublicKey, requestId) {
-      const result = memory.subscriptions(remotePublicKey, requestId);
-      return { channels: result.channels, chargedAmount: "12.34" };
+      return memory.subscriptions(remotePublicKey, requestId);
     },
   };
   const dispatcher = {
@@ -227,19 +189,18 @@ async function billingExchange() {
       if (event.channel === "internal") {
         throw new Error("广播 Dispatcher 不可用");
       }
-      return "1.2";
     },
   };
   const session = new Session(key, backend, dispatcher);
   try {
     const result = [];
     for (const item of fixture.cases) {
-      const requestWire = billingRequest(item);
+      const requestWire = responseRequest(item);
       const handled = await session.handleMessage(requestWire);
       if (!handled.response) {
-        throw new Error(`billing service ${item.name} returned no response`);
+        throw new Error(`response service ${item.name} returned no response`);
       }
-      validateBillingResponse(item, handled.response);
+      validateResponseResponse(item, handled.response);
       result.push({ name: item.name, response_hex: toHex(handled.response) });
     }
     return result;
@@ -248,84 +209,7 @@ async function billingExchange() {
   }
 }
 
-async function billingQueryExchange() {
-  const fixture = await readFixture("billing-query-v1.json");
-  const key = fromHex(fixture.payer_id_hex);
-  const backend = {
-    subscribe() { return "0"; },
-    unsubscribe() { return "0"; },
-    subscriptions() { return { channels: [], chargedAmount: "0" }; },
-    listChargeRecords(_remotePublicKey, request) {
-      if (request.cursor === "reject") {
-        throw Object.assign(new Error("余额不足"), { code: ActionErrorCode.REJECTED });
-      }
-      if (request.cursor === "cursor-2") {
-        return { currency: "BSV", network: "testnet", records: [], nextCursor: "" };
-      }
-      return {
-        currency: "BSV",
-        network: "testnet",
-        records: [{
-          chargeId: "operation-1",
-          occurredAtMs: 1_700_000_000_123n,
-          action: "publish",
-          channel: "news",
-          sourceRequestId: fromHex("4a".repeat(32)),
-          chargedAmount: "0.001",
-        }],
-        nextCursor: "cursor-2",
-      };
-    },
-  };
-  const session = new Session(key, backend, new RecordingDispatcher());
-  try {
-    const result = [];
-    for (const item of fixture.cases) {
-      const requestWire = newBillingRequest(
-        fromHex(item.request_id_hex),
-        BigInt(item.from_ms),
-        BigInt(item.to_ms),
-        item.limit,
-        item.cursor,
-      );
-      const handled = await session.handleMessage(requestWire);
-      if (!handled.response) {
-        throw new Error(`billing query ${item.name} returned no response`);
-      }
-      const response = parseBillingResponse(handled.response);
-      validateBillingQueryResponse(item, response);
-      result.push({ name: item.name, response_hex: toHex(handled.response) });
-    }
-    return result;
-  } finally {
-    session.close();
-  }
-}
-
-function validateBillingQueryResponse(item, response) {
-  if (toHex(response.requestId) !== item.request_id_hex
-    || response.success !== item.expected_success
-    || response.currency !== item.expected_currency
-    || response.network !== item.expected_network
-    || response.nextCursor !== item.expected_next_cursor
-    || response.errorCode !== item.expected_error_code
-    || response.records.length !== item.expected_records.length) {
-    throw new Error(`billing query response ${item.name} does not match expected fields`);
-  }
-  response.records.forEach((record, index) => {
-    const expected = item.expected_records[index];
-    if (record.chargeId !== expected.charge_id
-      || record.occurredAtMs !== BigInt(expected.occurred_at_ms)
-      || record.action !== expected.action
-      || record.channel !== expected.channel
-      || toHex(record.sourceRequestId) !== expected.source_request_id_hex
-      || record.chargedAmount !== expected.charged_amount) {
-      throw new Error(`billing query response ${item.name} record ${index} does not match`);
-    }
-  });
-}
-
-function billingRequest(item) {
+function responseRequest(item) {
   const requestId = fromHex(item.request_id_hex);
   switch (item.kind) {
     case Kind.Publish:
@@ -337,35 +221,33 @@ function billingRequest(item) {
     case Kind.SubscriptionsRequest:
       return newSubscriptionsRequest(requestId);
     default:
-      throw new Error(`billing fixture ${item.name} is not a client request kind`);
+      throw new Error(`response fixture ${item.name} is not a client request kind`);
   }
 }
 
-function validateBillingResponse(item, response) {
+function validateResponseResponse(item, response) {
   const message = parse(response);
   if (message.kind !== item.expected_response_kind) {
-    throw new Error(`billing response ${item.name} kind=${message.kind}, want ${item.expected_response_kind}`);
+    throw new Error(`response response ${item.name} kind=${message.kind}, want ${item.expected_response_kind}`);
   }
   if (message.kind === Kind.ActionResult) {
     const result = parseActionResult(response);
     if (toHex(result.requestId) !== item.request_id_hex
       || result.success !== item.expected_success
-      || result.chargedAmount !== item.expected_charged_amount
       || result.errorCode !== item.expected_error_code) {
-      throw new Error(`billing ActionResult ${item.name} does not match expected fields`);
+      throw new Error(`response ActionResult ${item.name} does not match expected fields`);
     }
     return;
   }
   if (message.kind === Kind.SubscriptionsResponse) {
     const result = parseSubscriptionsResponse(response);
     if (toHex(result.requestId) !== item.request_id_hex
-      || result.chargedAmount !== item.expected_charged_amount
       || JSON.stringify(result.channels) !== JSON.stringify(item.expected_channels)) {
-      throw new Error(`billing SubscriptionsResponse ${item.name} does not match expected fields`);
+      throw new Error(`response SubscriptionsResponse ${item.name} does not match expected fields`);
     }
     return;
   }
-  throw new Error(`billing response ${item.name} uses unsupported response kind ${message.kind}`);
+  throw new Error(`response response ${item.name} uses unsupported response kind ${message.kind}`);
 }
 
 async function dispatchExchange() {

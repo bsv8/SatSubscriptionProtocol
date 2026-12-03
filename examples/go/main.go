@@ -57,7 +57,7 @@ func main() {
 		if parseErr != nil {
 			panic(parseErr)
 		}
-		fmt.Println("action result（动作结果）:", result.RequestID.Bytes(), result.ChargedAmount.String())
+		fmt.Println("action result（动作结果）:", result.RequestID.Bytes(), result.Success)
 	}
 
 	queryID := requestID(3)
@@ -73,9 +73,9 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println("subscriptions（订阅列表）:", response.Channels, "charged_amount（实际扣费）:", response.ChargedAmount)
+	fmt.Println("subscriptions（订阅列表）:", response.Channels)
 
-	// 同一编号重复到达会静默丢弃，不执行、不扣费、不返回历史结果。
+	// 同一编号重复到达会静默丢弃，不执行、不返回历史结果。
 	duplicate, err := session.HandleMessage(context.Background(), newsWire)
 	if err != nil {
 		panic(err)
@@ -96,7 +96,7 @@ func main() {
 		panic(err)
 	}
 	fmt.Println("publish accepted（发布已接受）:", action.Success, "events（广播事件）:", len(dispatcher.Events()))
-	// Publish 成功表示服务端已接受、扣费并开始广播，不代表订阅者已经收到。
+	// Publish 成功表示服务端已接受并开始广播，不代表订阅者已经收到。
 }
 
 func requestID(value byte) protocol.RequestID {
