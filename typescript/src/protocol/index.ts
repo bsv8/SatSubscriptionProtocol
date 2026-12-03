@@ -3,7 +3,7 @@
 /** SSP V1 的固定 Wire 版本。 */
 export const WIRE_VERSION = 1 as const;
 /** 与 Go SDK 对齐的发布版本。 */
-export const SDK_VERSION = "0.4.0" as const;
+export const SDK_VERSION = "0.4.1" as const;
 
 /** SSP V1 的六种固定消息类型。 */
 export const Kind = {

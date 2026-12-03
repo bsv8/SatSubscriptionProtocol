@@ -19,7 +19,7 @@ type Kind uint64
 
 const (
 	// SDKVersion 是 Go 与 TypeScript SDK 对齐的发布版本。
-	SDKVersion = "0.4.0"
+	SDKVersion = "0.4.1"
 
 	// WireVersion 是 SSP V1 的固定 Wire 版本常量。
 	WireVersion Version = 1

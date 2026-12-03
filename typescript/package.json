@@ -1,7 +1,7 @@
 {
   "name": "sat-subscription-protocol",
   "packageManager": "pnpm@11.5.1",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "SSP V1 no-network subscription broadcast SDK（无网络订阅广播 SDK）",
   "license": "AGPL-3.0-only",
   "type": "module",
